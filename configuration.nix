@@ -39,6 +39,11 @@
   # Use latest kernel.
   boot.kernelPackages = pkgs.linuxPackages_6_12;
 
+  boot.kernelParams = [
+    "nvidia-drm.modeset=1"
+    "nvidia-drm.fbdev=1" 
+  ];
+  
   networking.hostName = "nixos"; # Define your hostname.
   # networking.wireless.enable = true;  # Enables wireless support via wpa_supplicant.
 
@@ -70,6 +75,13 @@
   # Enable the GNOME Desktop Environment.
   services.displayManager.gdm.enable = true;
   services.desktopManager.gnome.enable = true;
+  # Enable the GNOME RDP backend
+  services.gnome.gnome-remote-desktop.enable = true;
+
+  # Force the system service to initialize so the Settings panel appears
+  systemd.services.gnome-remote-desktop = {
+    wantedBy = [ "graphical.target" ];
+  };
 
   services.displayManager.autoLogin = {
     enable = true;
@@ -109,15 +121,13 @@
     #  thunderbird
     ];
   };
-
-  # Home Manager Settings
   home-manager = {
     useGlobalPkgs = true;
     useUserPackages = true;
-    
+
     # 1. System-wide configuration injected for all users
     sharedModules = [
-      ({ ... }: {
+      ({ config, pkgs, ... }: {
         programs.ghostty = {
           enable = true;
           settings = {
@@ -125,12 +135,8 @@
             "font-size" = 12;
             "cursor-style" = "block";
             "custom-shader" = "~/.config/ghostty/shaders/cursor_smear.glsl";
-            # Horizontal padding (left and right)
-            "window-padding-x" = "0";
-
-            # Vertical padding (top and bottom)
-            "window-padding-y" = "0";
-
+            "window-padding-x" = "0"; # Horizontal padding (left and right)
+            "window-padding-y" = "0"; # Vertical padding (top and bottom)
           };
         };
       })
@@ -139,6 +145,7 @@
     # 2. Individual profile settings for user 'max'
     users.max = { pkgs, ... }: {
       home.packages = [ pkgs.atool pkgs.httpie ];
+
       programs.bash = {
         enable = true;
         enableCompletion = true;
@@ -152,17 +159,19 @@
           disable-user-extensions = false;
         };
 
+        "org/gnome/mutter" = {
+          experimental-features = [ "scale-monitor-framebuffer" "variable-refresh-rate" ];
+        };
+
         "org/gnome/desktop/wm/preferences" = {
-          focus-mode = "sloppy"; 
+          focus-mode = "sloppy";
         };
       };
-      
+
       # Set this to the version of NixOS you initially installed
       home.stateVersion = "26.05";
     };
-  }; # <--- This closing brace was missing!
-
-  # Home Manager
+  };
 
   # Install firefox.
   programs.firefox.enable = true;
@@ -179,7 +188,7 @@
   "nixpkgs=/nix/var/nix/profiles/per-user/root/channels/nixos"
   ];
 
-  networking.firewall.allowedTCPPorts = [ 53317 ];
+  networking.firewall.allowedTCPPorts = [ 53317 3389 ];
   networking.firewall.allowedUDPPorts = [ 53317 ];
 
   fonts.packages = with pkgs; [
@@ -197,17 +206,19 @@
       extraArgs = "-gamepadui";
     };
   };
-
   # List packages installed in system profile.
   # You can use https://search.nixos.org/ to find more packages (and options).
   environment.systemPackages = with pkgs; [
     wget
+    pkgs.temurin-bin
+    fzf    
+    alacritty
+    obsidian
     nixd                # The LSP server providing completions for Nix & Flakes
-    nixfmt-rfc-style    # The standard code formatter/linter engine
+    nixfmt    # The standard code formatter/linter engine
     pkgs.osu-lazer-bin
     celluloid
     amberol
-    kitty
     ghostty
     clang-tools
     gcc
@@ -216,6 +227,14 @@
     curl
     nnn
     imagemagick 
+    # Wrap OBS to inject required plugins into its environment
+    (pkgs.wrapOBS {
+      plugins = with pkgs.obs-studio-plugins; [
+        wlrobs                        # Wayland screen capture
+        obs-pipewire-audio-capture    # PipeWire audio support
+        obs-backgroundremoval         # Virtual background portrait segmentation
+      ];
+    })
     # Minecraft
     inputs.ely-prism.packages.${pkgs.system}.default
 
@@ -225,8 +244,8 @@
     gnomeExtensions.dash-to-panel
     gnomeExtensions.dash-to-dock
     gnomeExtensions.blur-my-shell
+    inputs.nixpkgs-unstable.legacyPackages.${pkgs.system}.gnomeExtensions.user-accent-colors
     gnomeExtensions.just-perfection
-    gnomeExtensions.mouse-follows-focus-2
     gnomeExtensions.paperwm
     gnomeExtensions.gtk4-desktop-icons-ng-ding
     # Add your GNOME Extensions here!
@@ -251,7 +270,10 @@
         vim-airline    # Standard status bar
         nnn-vim
         vim-sensible
+        coc-pairs
         coc-nvim
+        fzf-vim
+        fzf-wrapper
         ayu-vim
         vim-airline-themes
         coc-basedpyright
@@ -261,6 +283,8 @@
 
     # 2. Your custom keymaps and settings go here (NO plug#begin lines!)
     vimrcConfig.customRC = ''
+      set rtp+=${pkgs.fzf}/share/vim
+
       syntax on
       filetype plugin indent on
 
@@ -293,6 +317,13 @@
       autocmd VimEnter * highlight Normal guibg=NONE ctermbg=NONE
       autocmd VimEnter * highlight NonText guibg=NONE ctermbg=NONE
 
+      " Keep standard Markdown indentation rules
+      autocmd FileType markdown setlocal autoindent expandtab tabstop=4 shiftwidth=4
+
+      " Prevent Vim from treating list items as broken code indentation
+      let g:markdown_recommended_style = 0
+
+
       " FIX: Declaratively inject CoC configuration settings inside the RC context
       call coc#config('languageserver', {
       \  'nix': {
@@ -308,6 +339,18 @@
       \    }
       \  }
       \})
+
+      " Enable concealing syntax characters
+      set conceallevel=2
+
+      " Conceal links, keeping only the descriptive text visible
+      let g:vim_markdown_conceal = 1
+      let g:vim_markdown_conceal_code_blocks = 1
+
+      " Tell Vim to search for files relative to the current file's directory
+      set path+=.
+      " Allow Vim to recognize files without explicitly typing the .md extension
+      set suffixesadd+=.md
 
       set mouse=a
 
@@ -334,7 +377,7 @@
 
     # Nvidia power management. Experimental, and can cause sleep/suspend to fail.
     # Enable this if you have graphical corruption issues or application crashes after waking up.
-    powerManagement.enable = false;
+    powerManagement.enable = true;
 
     # Fine-grained power management. Turns off GPU when not in use.
     # Experimental and only works on modern Nvidia GPUs.
@@ -353,6 +396,8 @@
 
   environment.sessionVariables = {
     LIBVA_DRIVER_NAME = "nvidia";
+    GBM_BACKEND=" nvidia-drm";
+    __GLX_VENDOR_LIBRARY= "nvidia";
   };
   # Some programs need SUID wrappers, can be configured further or are
   # started in user sessions.
